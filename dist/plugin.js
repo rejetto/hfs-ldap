@@ -1,10 +1,11 @@
 exports.name = "LDAP authentication"
 exports.description = "Imports users and groups from, and authenticate against an LDAP server"
-exports.version = 0.42
+exports.version = 0.5
 exports.apiRequired = 12
 exports.repo = "rejetto/hfs-ldap"
 exports.preview = ["https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179"]
 exports.changelog = [
+    { "version": 0.5, "message": "Read the LDAP service account password from a separate file" },
     { "version": 0.42, "message": "Fix: nested LDAP group imports" },
     { "version": 0.41, "message": "Updated LDAP component" },
     { "version": 0.4, "message": "Added Limit-users option (before it was a hard limit=1000) and improved error message when the limit is reached" }
@@ -13,8 +14,12 @@ exports.changelog = [
 exports.config = {
     url: { sm: 9, label: "LDAP server URL" },
     checkCert: { sm: 3, type: 'boolean', label: "Check certificate" },
-    username: { sm: 9, label: "Username", helperText: "Bind DN" },
-    password: { sm: 3, inputProps: { type: 'password' }, },
+    username: { sm: 6, label: "Username", helperText: "Bind DN" },
+    passwordSource: { sm: 6, type: 'select', label: "Service account credential", defaultValue: 'password',
+        options: { "Password": 'password', "Password file": 'file' } },
+    password: { inputProps: { type: 'password' }, showIf: v => v.passwordSource !== 'file' },
+    passwordFile: { type: 'real_path', label: "Password file", required: true, showIf: v => v.passwordSource === 'file',
+        helperText: "Choose a file containing the service account password. Saving this mode removes the password stored in HFS configuration." },
     userBaseDN: { sm: 6, label: "Base DN users", defaultValue: 'dc=example,dc=com' },
     userFilter: { sm: 6, defaultValue: '(objectClass=user)' },
     loginField: { xs: 4, placeholder: "automatic" },
@@ -35,7 +40,7 @@ exports.init = async api => {
     const { _ } = api
     const db = await api.openDb('data.kv')
     const id = exports.repo
-    api.subscribeConfig(['url', 'checkCert', 'username', 'password'], _.debounce(checkConnection))
+    api.subscribeConfig(['url', 'checkCert', 'username', 'passwordSource', 'passwordFile', 'password'], _.debounce(checkConnection))
     api.events.on('clearTextLogin', async req => {
         const a = api.getAccount(req.username)
         if (a?.plugin?.id !== id) return
@@ -48,10 +53,32 @@ exports.init = async api => {
     checkSync()
 
     async function checkConnection() {
-        void (await connect())?.destroy()
+        // HFS retains hidden field values when the admin switches credential sources
+        if (api.getConfig('passwordSource') === 'file' && api.getConfig('password') != null)
+            api.setConfig('password', null)
+        void (await connectServiceAccount())?.destroy()
     }
 
-    async function connect(u=api.getConfig('username'), p=api.getConfig('password')) {
+    async function connectServiceAccount() {
+        const username = api.getConfig('username')
+        if (api.getConfig('passwordSource') !== 'file')
+            return connect(username, api.getConfig('password'))
+        let password
+        try {
+            const path = api.getConfig('passwordFile')
+            if (!path) throw Error("No password file selected")
+            // secret files often end in a newline, but spaces can be part of the password
+            password = (await require('fs/promises').readFile(path, 'utf8')).replace(/\r?\n$/, '')
+            if (!password) throw Error("Password file is empty")
+        }
+        catch (err) {
+            api.log("Cannot use LDAP password file: " + err.message)
+            return
+        }
+        return connect(username, password)
+    }
+
+    async function connect(u, p) {
         let url = api.getConfig('url')
         if (!url) return
         if (!url.includes('//'))
@@ -76,7 +103,7 @@ exports.init = async api => {
 
     async function checkSync() {
         if (getNext() > Date.now()) return
-        const client = await connect()
+        const client = await connectServiceAccount()
         if (!client) return
         const storeAll = api.getConfig('fieldsToStore') === 'all'
         try {

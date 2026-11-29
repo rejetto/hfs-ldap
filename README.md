@@ -2,6 +2,15 @@
 
 HFS plugin to allow login with an LDAP server.
 
+Requires HFS 0.57.0 or later. In HFS Admin, open **Plugins → Get more**, search for **LDAP authentication** and install it. Return to the installed plugins list and click **Options** on the LDAP plugin's row.
+
+Under **Service account credential**, choose how HFS obtains the password for importing users and groups.
+
+- **Password** stores the password in the HFS configuration. This is the default.
+- **Password file** stores the file path in the configuration and removes any previously configured password. Choose a UTF-8 file containing only the password, readable by the HFS service account. HFS reads it at each service account connection, so you can rotate the password without restarting HFS. A single trailing line ending is ignored.
+
+For example, a Docker secret mounted at `/run/secrets/ldap_password` can be selected as the password file. Use an explicit `ldaps://` URL for an encrypted LDAP connection.
+
 <img width="1159" alt="image" src="https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179" />
 
 HFS ~ HTTP File Server https://github.com/rejetto/hfs
