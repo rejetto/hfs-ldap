@@ -1,10 +1,11 @@
 exports.name = "LDAP authentication"
 exports.description = "Imports users and groups from, and authenticate against an LDAP server"
-exports.version = 0.5
+exports.version = 0.51
 exports.apiRequired = 12
 exports.repo = "rejetto/hfs-ldap"
 exports.preview = ["https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179"]
 exports.changelog = [
+    { "version": 0.51, "message": "Fix: Check certificate is now respected for LDAPS (on by default)" },
     { "version": 0.5, "message": "Read the LDAP service account password from a separate file" },
     { "version": 0.42, "message": "Fix: nested LDAP group imports" },
     { "version": 0.41, "message": "Updated LDAP component" },
@@ -13,7 +14,7 @@ exports.changelog = [
 
 exports.config = {
     url: { sm: 9, label: "LDAP server URL" },
-    checkCert: { sm: 3, type: 'boolean', label: "Check certificate" },
+    checkCert: { sm: 3, type: 'boolean', label: "Check certificate", defaultValue: true },
     username: { sm: 6, label: "Username", helperText: "Bind DN" },
     passwordSource: { sm: 6, type: 'select', label: "Service account credential", defaultValue: 'password',
         options: { "Password": 'password', "Password file": 'file' } },
@@ -84,11 +85,15 @@ exports.init = async api => {
         if (!url.includes('//'))
             url = 'ldap://' + url
         const Client = require('./ldapjs-client')
-        const client = new Client({ url: url, timeout: 5000, tls: { rejectUnauthorized: api.getConfig('checkCert') } })
+        const checkCert = api.getConfig('checkCert')
+        const client = new Client({ url, timeout: 5000, tlsOptions: { rejectUnauthorized: checkCert } })
         const next = getNext()
         api.log(`next sync: ${next < Date.now() ? "now" : api.misc.formatTimestamp(next)} (roughly)`)
         return client.bind(u, p).then(() => {
-            api.log("connected")
+            if (client.secure)
+                api.log(checkCert ? "Connected via LDAPS (certificate verified)" : "Connected via LDAPS (certificate verification disabled)")
+            else
+                api.log("Connected via LDAP without TLS")
             return client
         }, e => {
             client.destroy()

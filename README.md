@@ -11,6 +11,8 @@ Under **Service account credential**, choose how HFS obtains the password for im
 
 For example, a Docker secret mounted at `/run/secrets/ldap_password` can be selected as the password file. Use an explicit `ldaps://` URL for an encrypted LDAP connection.
 
+**Check certificate** is enabled by default for LDAPS. If your LDAP server uses a private CA, set `NODE_EXTRA_CA_CERTS` to the path of its PEM CA bundle in the HFS service environment and restart HFS. The plugin logs the transport and certificate verification status after each successful bind.
+
 <img width="1159" alt="image" src="https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179" />
 
 HFS ~ HTTP File Server https://github.com/rejetto/hfs
