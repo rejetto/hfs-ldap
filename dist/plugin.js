@@ -137,8 +137,7 @@ exports.init = async api => {
             for (const e of entries) {
                 const {dn} = e
                 if (!dn) continue // invalid
-                const k = _.find(loginFields, k => e[k])
-                let u = e[k]
+                let u = getLoginName(e)
                 if (!u) continue
                 const account = api.getAccount(u)
                 const props = { belongs: [pluginGroup], plugin: { id, dn, ...storeAll && e } }
@@ -178,8 +177,7 @@ exports.init = async api => {
             for (const e of entries) {
                 const {dn} = e
                 if (!dn) continue // invalid
-                const k = _.find(loginFields, k => e[k])
-                let u = e[k]
+                let u = getLoginName(e)
                 if (!u) continue
                 const account = api.getAccount(u)
                 const belongs = getLdapBelongs(e)
@@ -206,6 +204,11 @@ exports.init = async api => {
             if (removed.length) api.log(`accounts removed: ${removed.join(', ')}`)
             if (conflicts.length) api.log(`not imported, because a local account has the same name: ${conflicts.join(', ')}`)
             db.put('lastSync', new Date) // human-readable
+
+            function getLoginName(entry) {
+                // a multi-valued attribute comes as an array in an order LDAP does not guarantee, so it cannot name an account
+                return loginFields.map(field => entry[field]).find(value => value && typeof value === 'string')
+            }
 
             function getLdapBelongs(entry, baseBelongs=[]) {
                 // LDAP servers may expose membership on the entry or only on the containing group
