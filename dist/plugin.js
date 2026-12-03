@@ -147,8 +147,11 @@ exports.init = async api => {
                     added.push(u = a.username)
                     groupAccounts.push({ account: a, entry: e })
                 }
-                else if (account.plugin?.id !== id)
-                    conflicts.push(u = account.username)
+                else if (account.plugin?.id !== id) {
+                    // a local account with the same name is not this LDAP group, so its members must not inherit from it
+                    conflicts.push(account.username)
+                    continue
+                }
                 else {
                     updated.push(u = account.username)
                     groupAccounts.push({ account, entry: e })
@@ -201,7 +204,7 @@ exports.init = async api => {
             api.log(`records updated: ${updated.length}`)
             if (added.length) api.log(`accounts added: ${added.join(', ')}`)
             if (removed.length) api.log(`accounts removed: ${removed.join(', ')}`)
-            if (conflicts.length) api.log(`conflicts found: ${conflicts.join(', ')}`)
+            if (conflicts.length) api.log(`not imported, because a local account has the same name: ${conflicts.join(', ')}`)
             db.put('lastSync', new Date) // human-readable
 
             function getLdapBelongs(entry, baseBelongs=[]) {
