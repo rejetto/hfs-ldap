@@ -13,6 +13,12 @@ For example, a Docker secret mounted at `/run/secrets/ldap_password` can be sele
 
 **Check certificate** is enabled by default for LDAPS. If your LDAP server uses a private CA, set `NODE_EXTRA_CA_CERTS` to the path of its PEM CA bundle in the HFS service environment and restart HFS. The plugin logs the transport and certificate verification status after each successful bind.
 
+### Local accounts with the same name
+
+If HFS already has an account with the same name as an LDAP user or group (ignoring case), the plugin leaves that account untouched and does not import the LDAP entry. The account keeps its local password and permissions, the LDAP password does not work for it, and the members of a same-named LDAP group inherit nothing from it. After each sync, the plugin log lists the names that were not imported.
+
+To let LDAP manage such a name, delete or rename the local account: the LDAP entry is imported at the next sync.
+
 <img width="1159" alt="image" src="https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179" />
 
 HFS ~ HTTP File Server https://github.com/rejetto/hfs
