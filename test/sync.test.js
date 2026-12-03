@@ -31,6 +31,15 @@ test('multi-valued and empty name attributes are passed over without stopping th
     assert.equal(accounts.carl.plugin.auth, true)
 })
 
+test('an entry with a name that HFS does not accept is passed over without stopping the import', async t => {
+    const { accounts, logs } = await sync(t, {
+        groups: [{ dn: 'cn=constructor,ou=groups', cn: 'constructor' }],
+        users: [{ dn: 'uid=constructor,ou=people', uid: 'constructor' }, { dn: 'uid=ann,ou=people', uid: 'ann' }],
+    })
+    assert.deepEqual(Object.keys(accounts), ['ldap-group', 'ann'])
+    assert.ok(logs.includes("not imported, because HFS does not accept the name: constructor"))
+})
+
 test('LDAP entries sharing a name cannot take an account from the entry already imported', async t => {
     const alex = { dn: 'uid=alex,ou=people', uid: 'alex' }
     const other = { dn: 'uid=bob,ou=people', uid: ['bob', 'robert'], cn: 'Alex' }
@@ -131,9 +140,11 @@ async function sync(t, { local = {}, groups = [], users = [], ...options }) {
         // like HFS, fail on a name that is not a string
         getAccount(name) {
             const username = name.toLocaleLowerCase()
-            return accounts[username] && { username, ...accounts[username] }
+            return Object.hasOwn(accounts, username) && { username, ...accounts[username] }
         },
         addAccount(username, props) {
+            // like HFS, which reserves these names
+            if (['constructor', '__proto__'].includes(username.toLocaleLowerCase())) return
             accounts[username] = props
             return { username, ...props }
         },

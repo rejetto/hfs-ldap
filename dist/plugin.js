@@ -1,10 +1,11 @@
 exports.name = "LDAP authentication"
 exports.description = "Imports users and groups from, and authenticate against an LDAP server"
-exports.version = 0.6
+exports.version = 0.61
 exports.apiRequired = 13.5 // finalizingLogin can deny a login and knows how it was made
 exports.repo = "rejetto/hfs-ldap"
 exports.preview = ["https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179"]
 exports.changelog = [
+    { "version": 0.61, "message": "Fix: one LDAP entry with a name that HFS does not accept stopped the whole import" },
     { "version": 0.6, "message": "New option to link local accounts with the same name as an LDAP entry (requires HFS 3.3.2). Fix: members of an LDAP group inherited the permissions of a same-named local account, a multi-valued name attribute stopped the import, LDAP entries with the same name took turns on one account" },
     { "version": 0.51, "message": "Fix: Check certificate is now respected for LDAPS (on by default)" },
     { "version": 0.5, "message": "Read the LDAP service account password from a separate file" },
@@ -156,6 +157,8 @@ exports.init = async api => {
 
             const added = []
             const conflicts = []
+            // HFS reserves a few names, and one such entry must not stop the import of all the others
+            const refused = []
             const removed = []
             const unlinked = []
             const duplicates = []
@@ -175,6 +178,10 @@ exports.init = async api => {
                 const account = api.getAccount(u)
                 if (!account) {
                     const a = await api.addAccount(u, { belongs: [pluginGroup], plugin: { id, dn } })
+                    if (!a) {
+                        refused.push(u)
+                        continue
+                    }
                     added.push(u = a.username)
                     groupAccounts.push({ account: a, entry: e })
                 }
@@ -204,6 +211,10 @@ exports.init = async api => {
                 const props = accountProps(account, e, [], true)
                 if (!account) {
                     const a = await api.addAccount(u, props)
+                    if (!a) {
+                        refused.push(u)
+                        continue
+                    }
                     added.push(u = a.username)
                 }
                 else if (account.plugin?.id !== id && !canLink(account))
@@ -235,6 +246,7 @@ exports.init = async api => {
             if (removed.length) api.log(`accounts removed: ${removed.join(', ')}`)
             if (unlinked.length) api.log(`accounts no longer in LDAP, kept without a password: ${unlinked.join(', ')}`)
             if (conflicts.length) api.log(`not imported, because a local account has the same name: ${conflicts.join(', ')}`)
+            if (refused.length) api.log(`not imported, because HFS does not accept the name: ${_.uniq(refused).join(', ')}`)
             if (duplicates.length) api.log(`several LDAP entries share a name, so only the one already imported is kept: ${duplicates.join(', ')}`)
             db.put('lastSync', new Date) // human-readable
 
