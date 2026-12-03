@@ -31,6 +31,28 @@ test('multi-valued and empty name attributes are passed over without stopping th
     assert.equal(accounts.carl.plugin.auth, true)
 })
 
+test('LDAP entries sharing a name cannot take an account from the entry already imported', async t => {
+    const alex = { dn: 'uid=alex,ou=people', uid: 'alex' }
+    const other = { dn: 'uid=bob,ou=people', uid: ['bob', 'robert'], cn: 'Alex' }
+    // a group with the same name shares the account, and is written before the users
+    const groups = [{ dn: 'cn=alex,ou=groups', cn: 'alex' }]
+    const local = {}
+    await sync(t, { local, groups, users: [other, alex] })
+    assert.equal(local.alex.plugin.auth, undefined)
+    await sync(t, { local, groups, users: [alex] })
+    const { accounts, logs } = await sync(t, { local, groups, users: [other, alex] })
+    assert.equal(accounts.alex.plugin.auth, true)
+    assert.equal(accounts.alex.plugin.dn, alex.dn)
+    assert.ok(logs.includes("several LDAP entries share a name, so only the one already imported is kept: alex"))
+
+    // the shared account is bound to the user, yet its group keeps the name against a second group, and its members with it
+    const lee = { dn: 'uid=lee,ou=people', uid: 'lee', memberOf: groups[0].dn }
+    const intruder = { dn: 'cn=alex,ou=other', cn: 'alex' }
+    await sync(t, { local, groups: [intruder, ...groups], users: [alex, lee] })
+    assert.deepEqual(accounts.lee.belongs, ['alex'])
+    assert.equal(accounts.alex.plugin.dn, alex.dn)
+})
+
 test('linking gives a same-named local account to LDAP without its password, and never deletes it', async t => {
     const local = {
         locals: {},

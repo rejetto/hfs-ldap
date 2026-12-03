@@ -19,6 +19,8 @@ HFS may already have an account with the same name as an LDAP user or group (ign
 
 **Keep it local and don't import the entry** is the default. The plugin leaves the account untouched: it keeps its local password and permissions, the LDAP password does not work for it, and the members of a same-named LDAP group inherit nothing from it. After each sync, the plugin log lists the names that were not imported. To let LDAP manage one of them, delete or rename the local account.
 
+When several LDAP users, or several LDAP groups, have the same name, only the one already imported under that name is kept, and none is imported if the name is new. The plugin log lists these names.
+
 **Link it to LDAP** hands the account over at the next sync. Use it only if every LDAP entry with the name of a local account is the same person or group, because whoever owns that entry gets the account's permissions.
 
 - The account keeps its permissions and its local groups, and also joins its LDAP groups.

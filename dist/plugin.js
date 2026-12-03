@@ -144,21 +144,32 @@ exports.init = async api => {
                 sizeLimit: 1000,
             })
 
+            const udn = api.getConfig('userBaseDN')
+            const userEntries = !udn ? [] : await client.search(udn, {
+                scope: api.getConfig('scope'),
+                filter: api.getConfig('userFilter'),
+                sizeLimit: api.getConfig('limitUsers'),
+            })
+
             const loginFields = [api.getConfig('loginField'), 'sAMAccountName', 'uid', 'ou', 'cn'] // best to worst
 
             const added = []
             const conflicts = []
             const removed = []
             const unlinked = []
+            const duplicates = []
             const updated = []
             const dn2name = {}
             const group2members = {}
             const groupAccounts = []
+            // resolve all names before the first write, which can change the entry an account is bound to
+            const groupNames = resolveNames(groupEntries, plugin => plugin.groupDn || plugin.dn)
+            // apart from the groups, so that a user and a group with the same name keep sharing one account
+            const userNames = resolveNames(userEntries, plugin => plugin.dn)
             // import groups
             for (const e of groupEntries) {
                 const {dn} = e
-                if (!dn) continue // invalid
-                let u = getLoginName(e)
+                let u = groupNames.get(e)
                 if (!u) continue
                 const account = api.getAccount(u)
                 if (!account) {
@@ -185,15 +196,8 @@ exports.init = async api => {
             }
 
             // import users
-            const udn = api.getConfig('userBaseDN')
-            const userEntries = !udn ? [] : await client.search(udn, {
-                scope: api.getConfig('scope'),
-                filter: api.getConfig('userFilter'),
-                sizeLimit: api.getConfig('limitUsers'),
-            })
             for (const e of userEntries) {
-                if (!e.dn) continue // invalid
-                let u = getLoginName(e)
+                let u = userNames.get(e)
                 if (!u) continue
                 const account = api.getAccount(u)
                 const props = accountProps(account, e, [], true)
@@ -230,11 +234,32 @@ exports.init = async api => {
             if (removed.length) api.log(`accounts removed: ${removed.join(', ')}`)
             if (unlinked.length) api.log(`accounts no longer in LDAP, kept without a password: ${unlinked.join(', ')}`)
             if (conflicts.length) api.log(`not imported, because a local account has the same name: ${conflicts.join(', ')}`)
+            if (duplicates.length) api.log(`several LDAP entries share a name, so only the one already imported is kept: ${duplicates.join(', ')}`)
             db.put('lastSync', new Date) // human-readable
 
             function getLoginName(entry) {
                 // a multi-valued attribute comes as an array in an order LDAP does not guarantee, so it cannot name an account
                 return loginFields.map(field => entry[field]).find(value => value && typeof value === 'string')
+            }
+
+            function resolveNames(entries, getBoundDn) {
+                const claims = new Map()
+                for (const entry of entries) {
+                    const name = entry.dn && getLoginName(entry)
+                    if (!name) continue
+                    const key = name.toLocaleLowerCase()
+                    claims.set(key, [...claims.get(key) || [], entry])
+                }
+                // entries sharing a name would take turns on one account, which would then authenticate a different person at each sync
+                const ret = new Map()
+                for (const [key, claimants] of claims) {
+                    const incumbent = api.getAccount(key)?.plugin
+                    const owner = claimants.length === 1 ? claimants[0]
+                        : incumbent?.id === id && claimants.find(entry => entry.dn === getBoundDn(incumbent))
+                    if (owner) ret.set(owner, getLoginName(owner))
+                    if (claimants.length > 1) duplicates.push(key)
+                }
+                return ret
             }
 
             function canLink(account) {
@@ -251,6 +276,8 @@ exports.init = async api => {
                     belongs: _.uniq(adminGroups.concat(groups)),
                     // the plugin's own fields come last, so that a stored LDAP attribute with the same name cannot replace them
                     plugin: { ...storeAll && entry, id, auth, dn: entry.dn, linked: linked || undefined,
+                        // a user sharing its account with a same-named group takes over `dn`, but that group must stay recognizable among its namesakes
+                        groupDn: auth && account ? _.findKey(dn2name, name => name === account.username) : undefined,
                         // a group the admin had already assigned stays the admin's, even while LDAP agrees
                         groups: linked ? groups.filter(name => !adminGroups.includes(name)) : undefined },
                     // HFS falls back to the local password when the LDAP bind fails, so a linked account must not have one
