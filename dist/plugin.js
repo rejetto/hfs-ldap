@@ -1,10 +1,11 @@
 exports.name = "LDAP authentication"
 exports.description = "Imports users and groups from, and authenticate against an LDAP server"
-exports.version = 0.51
+exports.version = 0.6
 exports.apiRequired = 13.5 // finalizingLogin can deny a login and knows how it was made
 exports.repo = "rejetto/hfs-ldap"
 exports.preview = ["https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179"]
 exports.changelog = [
+    { "version": 0.6, "message": "New option to link local accounts with the same name as an LDAP entry (requires HFS 3.3.2). Fix: members of an LDAP group inherited the permissions of a same-named local account, a multi-valued name attribute stopped the import, LDAP entries with the same name took turns on one account" },
     { "version": 0.51, "message": "Fix: Check certificate is now respected for LDAPS (on by default)" },
     { "version": 0.5, "message": "Read the LDAP service account password from a separate file" },
     { "version": 0.42, "message": "Fix: nested LDAP group imports" },
