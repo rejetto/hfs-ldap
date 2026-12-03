@@ -1,7 +1,7 @@
 exports.name = "LDAP authentication"
 exports.description = "Imports users and groups from, and authenticate against an LDAP server"
 exports.version = 0.51
-exports.apiRequired = 12
+exports.apiRequired = 13.5 // finalizingLogin can deny a login and knows how it was made
 exports.repo = "rejetto/hfs-ldap"
 exports.preview = ["https://github.com/user-attachments/assets/e27c2708-74e5-48c3-b9c9-13526acd9179"]
 exports.changelog = [
@@ -32,6 +32,9 @@ exports.config = {
     syncEvery: { xs: 3, type: 'number', unit: 'hours', min: 0.01, step: 0.01, defaultValue: 0.1, required: true },
     fieldsToStore: { xs: 3, type: 'select', defaultValue: 'dn', options: ['dn', 'all'] },
     limitUsers: { xs: 3, type: 'number', defaultValue: 1000, min: 1, required: true },
+    sameName: { type: 'select', label: "Local account with the same name as an LDAP entry", defaultValue: 'skip',
+        options: { "Keep it local and don't import the entry": 'skip', "Link it to LDAP": 'link' },
+        helperText: "A linked account keeps its permissions and local groups, but loses its local password: only the LDAP password works. Members of a linked group get its permissions. If the entry disappears from LDAP, the account stays, without the groups LDAP gave it and without a password." },
 }
 exports.configDialog = {
     maxWidth: 'sm'
@@ -41,14 +44,31 @@ exports.init = async api => {
     const { _ } = api
     const db = await api.openDb('data.kv')
     const id = exports.repo
+    // per request, the account whose LDAP password was just verified
+    const ldapVerified = new WeakMap()
     api.subscribeConfig(['url', 'checkCert', 'username', 'passwordSource', 'passwordFile', 'password'], _.debounce(checkConnection))
     api.events.on('clearTextLogin', async req => {
+        // HFS can process more than one login on the same request
+        ldapVerified.delete(req.ctx)
         const a = api.getAccount(req.username)
         if (a?.plugin?.id !== id) return
         const client = await connect(a.plugin.dn, req.password)
         if (!client) return false
         client.destroy()
+        ldapVerified.set(req.ctx, a.username)
         return true
+    })
+    api.events.on('finalizingLogin', ({ ctx, username, via }) => {
+        const a = api.getAccount(username)
+        // after a failed bind HFS tries the local password, and a user can set one between two syncs
+        if (a?.plugin?.id === id && a.plugin.linked && ['body', 'url', 'header', 'srp'].includes(via) && ldapVerified.get(ctx) !== a.username)
+            return "This account can only log in with its LDAP password"
+    })
+    api.events.on('accountRenamed', ({ from, to }) => {
+        // HFS updates `belongs` by itself, and the record of the groups given by the plugin must follow
+        for (const [username, a] of Object.entries(api.getHfsConfig('accounts')))
+            if (a.plugin?.id === id && a.plugin.groups?.includes(from))
+                api.updateAccount(api.getAccount(username), { plugin: { ...a.plugin, groups: a.plugin.groups.map(name => name === from ? to : name) } })
     })
     api.setInterval(checkSync, 60_000)
     checkSync()
@@ -118,7 +138,7 @@ exports.init = async api => {
                 || api.addAccount(groupName, { plugin: { id } }) && groupName
 
             const gdn = api.getConfig('groupBaseDN')
-            let entries = !gdn ? [] : await client.search(gdn, {
+            const groupEntries = !gdn ? [] : await client.search(gdn, {
                 scope: api.getConfig('scope'),
                 filter: api.getConfig('groupFilter'),
                 sizeLimit: 1000,
@@ -129,25 +149,25 @@ exports.init = async api => {
             const added = []
             const conflicts = []
             const removed = []
+            const unlinked = []
             const updated = []
             const dn2name = {}
             const group2members = {}
             const groupAccounts = []
             // import groups
-            for (const e of entries) {
+            for (const e of groupEntries) {
                 const {dn} = e
                 if (!dn) continue // invalid
                 let u = getLoginName(e)
                 if (!u) continue
                 const account = api.getAccount(u)
-                const props = { belongs: [pluginGroup], plugin: { id, dn, ...storeAll && e } }
                 if (!account) {
-                    const a = await api.addAccount(u, props)
+                    const a = await api.addAccount(u, { belongs: [pluginGroup], plugin: { id, dn } })
                     added.push(u = a.username)
                     groupAccounts.push({ account: a, entry: e })
                 }
-                else if (account.plugin?.id !== id) {
-                    // a local account with the same name is not this LDAP group, so its members must not inherit from it
+                else if (account.plugin?.id !== id && !canLink(account)) {
+                    // unless linked, a local account with the same name is not this LDAP group, so its members must not inherit from it
                     conflicts.push(account.username)
                     continue
                 }
@@ -161,32 +181,27 @@ exports.init = async api => {
 
             // update group inheritance after all groups exist, because HFS drops missing `belongs` references
             for (const { account, entry } of groupAccounts) {
-                await api.updateAccount(account, {
-                    belongs: getLdapBelongs(entry, [pluginGroup]),
-                    plugin: { id, dn: entry.dn, ...storeAll && entry }
-                })
+                await api.updateAccount(account, accountProps(account, entry, [pluginGroup]))
             }
 
             // import users
             const udn = api.getConfig('userBaseDN')
-            entries = !udn ? [] : await client.search(udn, {
+            const userEntries = !udn ? [] : await client.search(udn, {
                 scope: api.getConfig('scope'),
                 filter: api.getConfig('userFilter'),
                 sizeLimit: api.getConfig('limitUsers'),
             })
-            for (const e of entries) {
-                const {dn} = e
-                if (!dn) continue // invalid
+            for (const e of userEntries) {
+                if (!e.dn) continue // invalid
                 let u = getLoginName(e)
                 if (!u) continue
                 const account = api.getAccount(u)
-                const belongs = getLdapBelongs(e)
-                const props = { belongs, plugin: { id, auth: true, dn, ...storeAll && e } }
+                const props = accountProps(account, e, [], true)
                 if (!account) {
                     const a = await api.addAccount(u, props)
                     added.push(u = a.username)
                 }
-                else if (account.plugin?.id !== id)
+                else if (account.plugin?.id !== id && !canLink(account))
                     conflicts.push(u = account.username)
                 else {
                     updated.push(u = account.username)
@@ -194,20 +209,53 @@ exports.init = async api => {
                 }
             }
 
-            for (const [u, a] of Object.entries(api.getHfsConfig('accounts')))
-                if (u !== pluginGroup && a.plugin?.id === id) // ours
-                    if (!updated.includes(u) && !added.includes(u) && !conflicts.includes(u))
-                        if (api.delAccount(u))
-                            removed.push(u)
+            const ours = Object.entries(api.getHfsConfig('accounts')).filter(([u, a]) => u !== pluginGroup && a.plugin?.id === id)
+            for (const [u, a] of ours) {
+                if (updated.includes(u) || added.includes(u)) continue
+                if (a.plugin.linked) {
+                    // it was a local account before LDAP: keep what the admin gave it, but not a password set while it was linked
+                    await api.updateAccount(api.getAccount(u), {
+                        plugin: undefined,
+                        srp: undefined,
+                        password: undefined,
+                        belongs: api.misc.wantArray(a.belongs).filter(name => !a.plugin.groups?.includes(name)),
+                    })
+                    unlinked.push(u)
+                }
+                else if (api.delAccount(u))
+                    removed.push(u)
+            }
             api.log(`records updated: ${updated.length}`)
             if (added.length) api.log(`accounts added: ${added.join(', ')}`)
             if (removed.length) api.log(`accounts removed: ${removed.join(', ')}`)
+            if (unlinked.length) api.log(`accounts no longer in LDAP, kept without a password: ${unlinked.join(', ')}`)
             if (conflicts.length) api.log(`not imported, because a local account has the same name: ${conflicts.join(', ')}`)
             db.put('lastSync', new Date) // human-readable
 
             function getLoginName(entry) {
                 // a multi-valued attribute comes as an array in an order LDAP does not guarantee, so it cannot name an account
                 return loginFields.map(field => entry[field]).find(value => value && typeof value === 'string')
+            }
+
+            function canLink(account) {
+                // an account owned by another plugin stays a conflict
+                return api.getConfig('sameName') === 'link' && !account.plugin
+            }
+
+            function accountProps(account, entry, baseBelongs, auth) {
+                const linked = Boolean(account && (account.plugin?.linked || canLink(account)))
+                const groups = getLdapBelongs(entry, baseBelongs)
+                // a linked account keeps the groups the admin gave it, so the plugin must remember which ones it added itself
+                const adminGroups = linked ? api.misc.wantArray(account.belongs).filter(name => !account.plugin?.groups?.includes(name)) : []
+                return {
+                    belongs: _.uniq(adminGroups.concat(groups)),
+                    // the plugin's own fields come last, so that a stored LDAP attribute with the same name cannot replace them
+                    plugin: { ...storeAll && entry, id, auth, dn: entry.dn, linked: linked || undefined,
+                        // a group the admin had already assigned stays the admin's, even while LDAP agrees
+                        groups: linked ? groups.filter(name => !adminGroups.includes(name)) : undefined },
+                    // HFS falls back to the local password when the LDAP bind fails, so a linked account must not have one
+                    ...linked && { srp: undefined, password: undefined },
+                }
             }
 
             function getLdapBelongs(entry, baseBelongs=[]) {

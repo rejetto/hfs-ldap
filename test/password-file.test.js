@@ -24,7 +24,7 @@ test('switching service credentials, rotating the file and logging in as a user'
         setConfig(key, value) { assert.equal(value, null); delete config[key] },
         getHfsConfig: () => ({}),
         getAccount: () => ({ plugin: { id: plugin.repo, dn: 'user DN' } }),
-        events: { on(event, cb) { assert.equal(event, 'clearTextLogin'); login = cb } },
+        events: { on(event, cb) { if (event === 'clearTextLogin') login = cb } },
         setInterval: cb => { sync = cb },
         log: msg => logs.push(msg),
         misc: { formatTimestamp: String }
@@ -55,7 +55,7 @@ test('switching service credentials, rotating the file and logging in as a user'
     delete config.passwordFile
     await checkConnection()
     assert.equal(binds.length, 0)
-    assert.equal(await login({ username: 'user', password: 'user password' }), true)
+    assert.equal(await login({ ctx: {}, username: 'user', password: 'user password' }), true)
     assert.deepEqual(binds.pop(), ['user DN', 'user password'])
 
     Object.assign(config, { passwordSource: 'password', password: 'new direct' })

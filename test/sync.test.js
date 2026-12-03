@@ -31,10 +31,65 @@ test('multi-valued and empty name attributes are passed over without stopping th
     assert.equal(accounts.carl.plugin.auth, true)
 })
 
-async function sync(t, { local = {}, groups = [], users = [] }) {
-    const config = { url: 'ldap://example.org', groupBaseDN: 'ou=groups', userBaseDN: 'ou=people' }
-    const accounts = structuredClone(local)
+test('linking gives a same-named local account to LDAP without its password, and never deletes it', async t => {
+    const local = {
+        locals: {},
+        staff: { belongs: ['locals'] },
+        ann: { srp: 'local password', belongs: ['locals'], admin: true },
+        // a local membership between two accounts that both get linked
+        carl: { belongs: ['staff'] },
+    }
+    // LDAP agrees with the membership the admin already gave to carl
+    const groups = [{ dn: 'cn=staff,ou=groups', cn: 'staff', member: ['uid=ann,ou=people', 'uid=bob,ou=people', 'uid=carl,ou=people'] }]
+    const [ann, bob, carl] = ['ann', 'bob', 'carl'].map(uid => ({ dn: `uid=${uid},ou=people`, uid, id: 'spoofed', linked: true }))
+    const { accounts } = await sync(t, { local, groups, users: [ann, bob, carl], sameName: 'link', fieldsToStore: 'all' })
+    assert.deepEqual(_.omit(accounts.ann, 'plugin'), { belongs: ['locals', 'staff'], admin: true })
+    assert.deepEqual(_.pick(accounts.ann.plugin, 'id', 'auth', 'dn', 'linked'), { id: plugin.repo, auth: true, dn: ann.dn, linked: true })
+    assert.deepEqual(accounts.staff.belongs, ['locals', 'ldap-group'])
+    assert.equal(accounts.staff.plugin.linked, true)
+    assert.deepEqual(accounts.carl.belongs, ['staff'])
+    assert.deepEqual(accounts.bob.belongs, ['staff'])
+    assert.equal(accounts.bob.plugin.linked, undefined)
+
+    // the link survives a later change of the option, until the entry leaves LDAP
+    const { events } = await sync(t, { local, groups, users: [ann, bob, carl] })
+    assert.equal(accounts.ann.plugin.linked, true)
+
+    // a local password set between two syncs cannot log in, only a successful LDAP bind can
+    const ctx = {}
+    assert.equal(typeof events.finalizingLogin({ ctx, username: 'ann', via: 'srp' }), 'string')
+    assert.equal(events.finalizingLogin({ ctx, username: 'ann', via: 'net' }), undefined)
+    assert.equal(events.finalizingLogin({ ctx, username: 'bob', via: 'srp' }), undefined)
+    assert.equal(await events.clearTextLogin({ ctx, username: 'ann', password: 'ldap password' }), true)
+    assert.equal(events.finalizingLogin({ ctx, username: 'ann', via: 'body' }), undefined)
+    assert.equal(typeof events.finalizingLogin({ ctx, username: 'carl', via: 'body' }), 'string')
+
+    // renaming a group in HFS must not turn it into one the admin assigned
+    assert.deepEqual(accounts.staff.plugin.groups, ['ldap-group'])
+    events.accountRenamed({ from: 'ldap-group', to: 'directory' })
+    assert.deepEqual(accounts.staff.plugin.groups, ['directory'])
+    events.accountRenamed({ from: 'directory', to: 'ldap-group' })
+
+    accounts.ann.srp = 'set while linked'
+    const { logs } = await sync(t, { local, users: [] })
+    assert.deepEqual(accounts.ann, { belongs: ['locals'], admin: true })
+    assert.deepEqual(accounts.staff, { belongs: ['locals'] })
+    assert.deepEqual(accounts.carl, { belongs: ['staff'] })
+    assert.equal('bob' in accounts, false)
+    assert.ok(logs.includes("accounts no longer in LDAP, kept without a password: staff, ann, carl"))
+})
+
+const _ = {
+    omit: (obj, key) => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== key)),
+    pick: (obj, ...keys) => Object.fromEntries(keys.map(k => [k, obj[k]])),
+}
+
+async function sync(t, { local = {}, groups = [], users = [], ...options }) {
+    const config = { url: 'ldap://example.org', groupBaseDN: 'ou=groups', userBaseDN: 'ou=people', ...options }
+    // repeated syncs of one test work on the same accounts
+    const accounts = local
     const logs = []
+    const events = {}
     t.mock.method(Client.prototype, 'bind', async () => {})
     t.mock.method(Client.prototype, 'destroy', () => {})
     t.mock.method(Client.prototype, 'search', async base => base === 'ou=groups' ? groups : users)
@@ -49,15 +104,23 @@ async function sync(t, { local = {}, groups = [], users = [] }) {
         getConfig: key => config[key] ?? plugin.config[key]?.defaultValue,
         getHfsConfig: () => accounts,
         subscribeConfig() {},
-        events: { on() {} },
+        events: { on(name, cb) { events[name] = cb } },
         setInterval() {},
         // like HFS, fail on a name that is not a string
-        getAccount: name => accounts[name.toLocaleLowerCase()] && { username: name, ...accounts[name] },
+        getAccount(name) {
+            const username = name.toLocaleLowerCase()
+            return accounts[username] && { username, ...accounts[username] }
+        },
         addAccount(username, props) {
             accounts[username] = props
             return { username, ...props }
         },
-        updateAccount: (account, props) => Object.assign(accounts[account.username], props),
+        updateAccount(account, props) {
+            const stored = Object.assign(accounts[account.username], props)
+            // like HFS, a falsy property is a missing one
+            for (const [k, v] of Object.entries(stored))
+                if (!v) delete stored[k]
+        },
         delAccount: name => delete accounts[name],
         log(msg) {
             logs.push(msg)
@@ -65,5 +128,5 @@ async function sync(t, { local = {}, groups = [], users = [] }) {
         },
         misc: { formatTimestamp: String, wantArray: x => x == null ? [] : Array.isArray(x) ? x : [x] },
     }))
-    return { accounts, logs }
+    return { accounts, logs, events }
 }
